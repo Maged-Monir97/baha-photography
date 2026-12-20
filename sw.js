@@ -1,5 +1,5 @@
 // Keeps the app opening without internet. Firestore keeps its own offline copy of the data.
-const CACHE = 'baha-v1';
+const CACHE = 'baha-v2';
 const SHELL = ['./', './index.html', './app.js', './firebase-config.js', './manifest.webmanifest',
   './logo-dark.png', './logo-light.png', './icon-192.png', './icon-512.png'];
 

@@ -7,7 +7,7 @@
 const CFG = window.FIREBASE_CONFIG || null;
 const REMOTE = !!(CFG && CFG.apiKey);
 const FB_VER = '10.12.2';
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const $ = (s, r = document) => r.querySelector(s);
 
 /* ---------- utils ---------- */
@@ -72,8 +72,10 @@ const DEFAULT_SETTINGS = {
   phones: '01286227414 | 01069208384',
   deliveryDays: 60,
   terms: ['الاستلام بعد ٦٠ يوم من تاريخ الفرح', 'يرجى الالتزام بالمواعيد لتصوير سيشن نهاري', 'يتم تسديد المبلغ المتبقي يوم الفرح نفسه', 'ولا يتم تبقية أي جزء من الحساب منعاً للإحراج', 'لا يتم استرداد العربون تحت أي ظرف', 'تحركات المصورين من أول اليوم لآخره مسئولية العريس'],
-  packages: []
+  packages: [],
+  types: TYPES.slice()
 };
+const typesList = () => (Array.isArray(S.settings.types) && S.settings.types.length ? S.settings.types : TYPES);
 const extrasTotal = b => (b.extras || []).reduce((a, x) => a + (Number(x.amount) || 0), 0);
 const totalOf = b => round2((Number(b.package_price) || 0) + extrasTotal(b));
 const paidOf = b => round2((b.payments || []).reduce((a, x) => a + (Number(x.amount) || 0), 0));
@@ -242,6 +244,87 @@ const I = {
   check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>'
 };
 
+/* ---------- viewport: keep bars & buttons above browser toolbars and the keyboard ---------- */
+(function () {
+  const root = document.documentElement, vv = window.visualViewport;
+  const isField = el => !!el && (el.tagName === 'TEXTAREA' || el.isContentEditable || (el.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|reset|file|range|color|date|time|month|week|datetime-local)$/i.test(el.type)));
+  let base = 0, raf = 0;
+  function sync() {
+    raf = 0;
+    const h = vv ? vv.height : window.innerHeight, top = vv ? Math.max(0, vv.offsetTop) : 0;
+    root.style.setProperty('--vvh', Math.round(h) + 'px');
+    root.style.setProperty('--vvt', Math.round(top) + 'px');
+    const typing = isField(document.activeElement);
+    if (!typing || !base) base = Math.max(h, typing ? 0 : h);
+    document.body && document.body.classList.toggle('kb', typing && h < base - 120);
+  }
+  const queue = () => { if (!raf) raf = requestAnimationFrame(sync); };
+  // after the keyboard opens, make sure the field isn't hidden under the header or the save bar
+  function reveal() {
+    const el = document.activeElement; if (!isField(el)) return;
+    const panel = el.closest('.panel');
+    const h = vv ? vv.height : window.innerHeight, off = vv ? vv.offsetTop : 0;
+    const head = panel ? panel.querySelector('.sheet-head') : $('header.top');
+    const bar = panel ? panel.querySelector('.sticky-save') : null;
+    const topPad = (head ? head.getBoundingClientRect().bottom - off : 0) + 8;
+    const botPad = h - (bar ? bar.offsetHeight : 0) - 8;
+    const r = el.getBoundingClientRect(), t = r.top - off, b = r.bottom - off;
+    if (t < topPad || b > botPad) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+  if (vv) { vv.addEventListener('resize', () => { queue(); setTimeout(reveal, 60); }); vv.addEventListener('scroll', queue); }
+  window.addEventListener('resize', queue);
+  window.addEventListener('load', queue); window.addEventListener('pageshow', queue);
+  window.addEventListener('orientationchange', () => { base = 0; setTimeout(sync, 300); });
+  document.addEventListener('focusin', () => { queue(); setTimeout(reveal, 350); });
+  document.addEventListener('focusout', () => setTimeout(sync, 50));
+  sync();
+})();
+
+/* ---------- jump to any month / year ---------- */
+const EN_MON = new Intl.DateTimeFormat('en-US', { month: 'short' });
+function pickMonth(cur) {
+  return new Promise(res => {
+    let y = cur.getFullYear(), done = false;
+    const now = new Date(), years = S.bookings.map(b => +String(b.event_date || '').slice(0, 4)).filter(Boolean);
+    let minY = Math.min(now.getFullYear() - 3, y, ...years), maxY = Math.max(now.getFullYear() + 5, y, ...years);
+    const el = openModal('<div class="dlg"><h3>روح لشهر معيّن</h3>' +
+      '<div class="mp-year" style="direction:ltr"><button type="button" data-y="-1" aria-label="السنة اللي فاتت">‹</button><select id="mpy" aria-label="السنة"></select><button type="button" data-y="1" aria-label="السنة الجاية">›</button></div>' +
+      '<div class="mp-grid" id="mpg"></div><div class="dlg-actions"><button class="btn" type="button" id="mpnow"><span class="en">Today</span> — الشهر الحالي</button></div></div>',
+      { cls: 'center', onClose: () => { if (!done) { done = true; res(null); } } });
+    const pick = d => { if (done) return; done = true; res(d); closeModal(); };
+    const draw = () => {
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+      let o = ''; for (let i = maxY; i >= minY; i--) o += '<option value="' + i + '"' + (i === y ? ' selected' : '') + '>' + i + '</option>';
+      el.querySelector('#mpy').innerHTML = o;
+      const cnt = Array(12).fill(0); S.bookings.forEach(b => { if (active(b) && String(b.event_date || '').startsWith(y + '-')) cnt[+b.event_date.slice(5, 7) - 1]++; });
+      el.querySelector('#mpg').innerHTML = cnt.map((c, m) => '<button type="button" data-m="' + m + '" class="' + (y === cur.getFullYear() && m === cur.getMonth() ? 'on ' : '') + (y === now.getFullYear() && m === now.getMonth() ? 'now' : '') + '">' + EN_MON.format(new Date(y, m, 1)) + (c ? '<i>' + c + '</i>' : '') + '</button>').join('');
+    };
+    el.querySelector('#mpy').onchange = e => { y = +e.target.value; draw(); };
+    el.addEventListener('click', e => {
+      const yb = e.target.closest('[data-y]'); if (yb) { y += +yb.dataset.y; draw(); return; }
+      const mb = e.target.closest('[data-m]'); if (mb) pick(new Date(y, +mb.dataset.m, 1));
+    });
+    el.querySelector('#mpnow').onclick = () => pick(new Date(now.getFullYear(), now.getMonth(), 1));
+    draw();
+  });
+}
+const monthTitle = d => esc(EN_MONTH.format(d)) + '<span class="car" aria-hidden="true">▾</span>';
+
+/* ---------- booking types ---------- */
+function askTypeName(initial, exceptIdx) {
+  return dialog({
+    title: initial ? 'تعديل النوع' : 'نوع حجز جديد',
+    body: '<label class="fld"><span>اسم النوع</span><input id="tyn" maxlength="30" value="' + esc(initial || '') + '" placeholder="مثلاً: عيد ميلاد، تخرج، معمودية"></label>',
+    onMount: el => setTimeout(() => { const i = el.querySelector('#tyn'); i.focus(); i.select(); }, 220),
+    actions: [{ label: 'حفظ', cls: 'pri', value: el => {
+      const n = el.querySelector('#tyn').value.trim().replace(/\s+/g, ' ');
+      if (!n) { toast('اكتب اسم النوع', 'bad'); return false; }
+      if (typesList().some((t, i) => i !== exceptIdx && t === n)) { toast('النوع ده موجود بالفعل', 'bad'); return false; }
+      return n;
+    } }, { label: 'رجوع', value: null }]
+  });
+}
+
 /* ---------- shell ---------- */
 const TABS = [
   { id: 'home', label: 'التقويم', icon: I.cal },
@@ -304,13 +387,14 @@ const onDay = day => S.bookings.filter(b => b.event_date === day).sort(byDate);
 const HomeView = {
   mount(el) {
     this.el = el;
-    el.innerHTML = '<div class="cal"><div class="cal-head"><button id="cprev" aria-label="Previous month">‹</button><h2 id="ctitle"></h2><button class="today-btn" id="ctoday">Today</button><button id="cnext" aria-label="Next month">›</button></div>' +
+    el.innerHTML = '<div class="cal"><div class="cal-head"><button id="cprev" aria-label="Previous month">‹</button><h2><button type="button" id="ctitle" aria-label="اختار الشهر والسنة"></button></h2><button class="today-btn" id="ctoday">Today</button><button id="cnext" aria-label="Next month">›</button></div>' +
       '<div class="cal-grid" id="cgrid"></div><div class="legend"><span><i class="paid"></i>خالص</span><span><i class="owe"></i>عليه فلوس</span><span><i class="tent"></i>مبدئي</span><span><i class="cancel"></i>ملغي</span></div></div>' +
       '<div id="hstats"></div><div id="hup"></div><div id="hlate"></div>' +
       '<button class="fab" id="hadd">' + I.plus + '<span>حجز جديد</span></button>';
     $('#cprev').onclick = () => { S.month = new Date(S.month.getFullYear(), S.month.getMonth() - 1, 1); this.update(); };
     $('#cnext').onclick = () => { S.month = new Date(S.month.getFullYear(), S.month.getMonth() + 1, 1); this.update(); };
     $('#ctoday').onclick = () => { const d = new Date(); S.month = new Date(d.getFullYear(), d.getMonth(), 1); this.update(); };
+    $('#ctitle').onclick = () => pickMonth(S.month).then(d => { if (d) { S.month = d; this.update(); } });
     $('#cgrid').addEventListener('click', e => { const d = e.target.closest('[data-day]'); if (d) openDay(d.dataset.day); });
     let sx = null;
     $('#cgrid').addEventListener('touchstart', e => { sx = e.touches[0].clientX; }, { passive: true });
@@ -321,7 +405,7 @@ const HomeView = {
   },
   update() {
     const m = S.month, y = m.getFullYear(), mo = m.getMonth();
-    $('#ctitle').textContent = EN_MONTH.format(m);
+    $('#ctitle').innerHTML = monthTitle(m);
     const first = new Date(y, mo, 1), startOffset = (first.getDay() + 1) % 7; // week starts Saturday
     const start = new Date(y, mo, 1 - startOffset);
     const byDay = {}; S.bookings.forEach(b => { if (b.event_date) (byDay[b.event_date] = byDay[b.event_date] || []).push(b); });
@@ -474,7 +558,7 @@ function payDialog(b) {
 function nextReceiptNo() { return S.bookings.reduce((m, b) => Math.max(m, Number(b.receipt_no) || 0), 0) + 1; }
 function openForm(id, preset) {
   const prev = id ? S.bookings.find(x => x.id === id) : null;
-  const f = prev ? clean(prev) : Object.assign({ id: uuid(), booking_date: today(), type: 'فرح', status: 'مؤكد', extras: [], payments: [], delivery_status: 'لسه' }, clean(preset || {}));
+  const f = prev ? clean(prev) : Object.assign({ id: uuid(), booking_date: today(), type: typesList()[0], status: 'مؤكد', extras: [], payments: [], delivery_status: 'لسه' }, clean(preset || {}));
   f.extras = f.extras || []; f.payments = f.payments || [];
   const pk = S.settings.packages || [];
   const el = openModal(
@@ -485,7 +569,7 @@ function openForm(id, preset) {
     '<div class="row2"><label class="fld"><span>رقم الهاتف</span><input name="phone" type="tel" inputmode="tel" dir="ltr" value="' + esc(f.phone || '') + '" placeholder="01xxxxxxxxx"></label>' +
     '<label class="fld"><span>رقم تاني</span><input name="phone2" type="tel" inputmode="tel" dir="ltr" value="' + esc(f.phone2 || '') + '" placeholder="اختياري"></label></div></div>' +
     '<div class="fs"><h4>' + I.cal + ' الحجز</h4>' +
-    '<div class="fld"><span>نوع الحجز</span><div class="seg" data-seg="type">' + TYPES.map(t => '<button type="button" data-v="' + t + '" class="' + (f.type === t ? 'on' : '') + '">' + t + '</button>').join('') + '</div></div>' +
+    '<div class="fld"><span>نوع الحجز</span><div class="seg" data-seg="type">' + typesList().concat(f.type && !typesList().includes(f.type) ? [f.type] : []).map(t => '<button type="button" data-v="' + esc(t) + '" class="' + (f.type === t ? 'on' : '') + '">' + esc(t) + '</button>').join('') + '<button type="button" class="add" data-addtype>+ نوع جديد</button></div></div>' +
     '<div class="row2"><label class="fld"><span>تاريخ المناسبة *</span><input name="event_date" type="date" value="' + esc(f.event_date || '') + '"></label>' +
     '<label class="fld"><span>تاريخ الحجز</span><input name="booking_date" type="date" value="' + esc(f.booking_date || '') + '"></label></div>' +
     '<div class="hint warn" id="conflict"></div>' +
@@ -530,6 +614,8 @@ function openForm(id, preset) {
   };
   form.addEventListener('input', upd); form.addEventListener('change', upd); upd();
   el.addEventListener('click', e => {
+    const at = e.target.closest('[data-addtype]');
+    if (at) { askTypeName('').then(n => { if (!n) return; Store.saveSettings({ types: typesList().concat([n]) }); at.insertAdjacentHTML('beforebegin', '<button type="button" data-v="' + esc(n) + '">' + esc(n) + '</button>'); at.previousElementSibling.click(); toast('اتضاف النوع ✓'); }); return; }
     const sg = e.target.closest('.seg[data-seg] button');
     if (sg) { const seg = sg.parentElement; seg.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === sg)); f[seg.dataset.seg] = sg.dataset.v; return; }
     const rm = e.target.closest('[data-rm]'); if (rm) { (rm.closest('.pay-item') || rm.closest('.line-row')).remove(); upd(); return; }
@@ -693,15 +779,16 @@ async function openReceipt(b) {
 /* ---------- Money ---------- */
 const MoneyView = {
   mount(el) {
-    el.innerHTML = '<div class="month-nav"><button id="mprev">›</button><h3 id="mtitle"></h3><button id="mnext">‹</button></div><div id="mbody"></div>';
+    el.innerHTML = '<div class="month-nav"><button id="mprev">›</button><h3><button type="button" id="mtitle" aria-label="اختار الشهر والسنة"></button></h3><button id="mnext">‹</button></div><div id="mbody"></div>';
     $('#mprev').onclick = () => { S.moneyMonth = new Date(S.moneyMonth.getFullYear(), S.moneyMonth.getMonth() - 1, 1); this.update(); };
     $('#mnext').onclick = () => { S.moneyMonth = new Date(S.moneyMonth.getFullYear(), S.moneyMonth.getMonth() + 1, 1); this.update(); };
+    $('#mtitle').onclick = () => pickMonth(S.moneyMonth).then(d => { if (d) { S.moneyMonth = d; this.update(); } });
     bindCards($('#mbody'));
     this.update();
   },
   update() {
     const m = S.moneyMonth, ym = m.getFullYear() + '-' + pad(m.getMonth() + 1);
-    $('#mtitle').textContent = EN_MONTH.format(m);
+    $('#mtitle').innerHTML = monthTitle(m);
     const evs = S.bookings.filter(b => active(b) && (b.event_date || '').startsWith(ym));
     const tot = evs.reduce((a, b) => a + totalOf(b), 0);
     const pays = []; S.bookings.forEach(b => (b.payments || []).forEach(p => { if ((p.date || '').startsWith(ym)) pays.push(Object.assign({ b }, p)); }));
@@ -729,6 +816,7 @@ const MoneyView = {
 
 /* ---------- More ---------- */
 const MENU = [
+  { id: 'types', icon: I.cal, t: 'أنواع الحجز', s: 'فرح، خطوبة، سيشن… وزوّد أنواع جديدة' },
   { id: 'packages', icon: I.box, t: 'الباكيدجات المحفوظة', s: 'اختارها بسرعة وانت بتعمل حجز' },
   { id: 'receipt', icon: I.receipt, t: 'بيانات الإيصال', s: 'أرقام التليفون والملاحظات اللي بتظهر على الإيصال' },
   { id: 'data', icon: I.save, t: 'تصدير ونسخة احتياطية', s: 'Excel، نسخة كاملة، استرجاع' },
@@ -776,6 +864,38 @@ SUBS.packages = {
       actions: [{ label: 'حفظ', cls: 'pri', value: el => { const n = el.querySelector('#kn').value.trim(); if (!n) { toast('اكتب اسم الباكيدج', 'bad'); return false; } return { name: n, details: el.querySelector('#kd').value.trim(), price: parseNum(el.querySelector('#kp').value) || 0 }; } }]
         .concat(i >= 0 ? [{ label: 'حذف', cls: 'bad-o', value: 'del' }] : []).concat([{ label: 'رجوع', value: null }])
     }).then(v => { if (!v) return; if (v === 'del') pk.splice(i, 1); else if (i >= 0) pk[i] = v; else pk.push(v); Store.saveSettings({ packages: pk }); toast('اتحفظ ✓'); });
+  }
+};
+SUBS.types = {
+  mount(el) {
+    this.el = el;
+    el.addEventListener('click', async e => {
+      if (e.target.closest('#tyadd')) { const n = await askTypeName(''); if (n) { Store.saveSettings({ types: typesList().concat([n]) }); toast('اتضاف ✓'); } return; }
+      const b = e.target.closest('[data-act]'); if (!b) return;
+      const i = +b.dataset.i, list = typesList().slice(), t = list[i];
+      if (b.dataset.act === 'up' && i > 0) { list.splice(i - 1, 0, list.splice(i, 1)[0]); Store.saveSettings({ types: list }); }
+      else if (b.dataset.act === 'edit') {
+        const n = await askTypeName(t, i); if (!n || n === t) return;
+        list[i] = n; Store.saveSettings({ types: list });
+        S.bookings.filter(x => x.type === t).forEach(x => Store.save(Object.assign(clean(x), { type: n })));
+        toast('اتغيّر ✓');
+      } else if (b.dataset.act === 'del') {
+        if (list.length <= 1) { toast('لازم يفضل نوع واحد على الأقل', 'bad'); return; }
+        const used = S.bookings.filter(x => x.type === t).length;
+        if (!(await confirmDlg('حذف "' + t + '"؟', used ? 'مش هيظهر تاني في الحجز الجديد. الـ ' + used + ' حجز القدام هيفضل مكتوب عليهم "' + esc(t) + '" عادي.' : 'مش هيظهر تاني في الحجز الجديد.', 'احذف', true))) return;
+        list.splice(i, 1); Store.saveSettings({ types: list }); toast('اتحذف');
+      }
+    });
+    this.update();
+  },
+  update() {
+    const list = typesList();
+    this.el.innerHTML = '<p class="muted sm" style="margin:6px 16px 10px">الأنواع دي بتظهر في الحجز الجديد. أول نوع في القايمة هو اللي بيتختار لوحده.</p>' +
+      list.map((t, i) => '<div class="type-row"><b>' + esc(t) + ' <span class="n">· ' + S.bookings.filter(x => x.type === t).length + ' حجز</span></b>' +
+        (i > 0 ? '<button class="icon-btn" data-act="up" data-i="' + i + '" aria-label="طلّعه لفوق">↑</button>' : '') +
+        '<button class="icon-btn" data-act="edit" data-i="' + i + '" aria-label="تعديل">' + I.edit + '</button>' +
+        '<button class="icon-btn" data-act="del" data-i="' + i + '" aria-label="حذف" style="color:var(--bad)">✕</button></div>').join('') +
+      '<div class="pad"><button class="btn pri wide" id="tyadd">' + I.plus + ' نوع جديد</button></div>';
   }
 };
 SUBS.receipt = {
