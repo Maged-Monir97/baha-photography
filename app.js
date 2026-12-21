@@ -7,7 +7,7 @@
 const CFG = window.FIREBASE_CONFIG || null;
 const REMOTE = !!(CFG && CFG.apiKey);
 const FB_VER = '10.12.2';
-const VERSION = '1.1.0';
+const VERSION = '1.1.1';
 const $ = (s, r = document) => r.querySelector(s);
 
 /* ---------- utils ---------- */
